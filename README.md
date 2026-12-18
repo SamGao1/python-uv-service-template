@@ -6,6 +6,7 @@
 - 配置文件 `config.yaml`。
 - `.env` 环境变量管理。
 - 日志系统（支持定时清理、指定日志名）。
+- 单入口模型调度器，按操作选择模型池，支持独立排队、过载保护和就绪检查。
 - `systemd` 自启动服务模板。
 
 ## 目录说明
@@ -28,6 +29,7 @@
 - `get_env.py`：负责加载 `.env` 文件中的环境变量（基于 `python-dotenv`）。
 - `conf_loader.py`：读取并解析 config.yaml，用于加载**日志、模型**等配置。
 - `logger.py`：对 logging 的封装，自动创建日志目录、按天滚动，可在 `config.yaml` 中配置日志级别 / 保存天数。
+- `model_pool.py` 管理模型副本与任务队列。`model_pool_api.py` 负责 FastAPI 接口登记和 503 响应。
 
 `src`：项目核心代码目录。
 约定：
@@ -53,6 +55,39 @@ src/
 - 默认 `python` 源：清华源。
 - 本地 wheel 依赖：`pyproject.toml` 中注释的 `flash-attn` 部分，取消注释即可
 - `[tool.setuptools.packages.find] where = ["src"]` 避免项目根目录被误当作包，会影响 `pip install ...`，`uv pip install .` 及打包等行为
+
+## 模型池与接口登记
+
+启动后访问 `GET /health`。其中 `routes` 按 HTTP 方法和路径列出操作及目标池，`pools` 按池列出操作、配置的副本数、已加载数、忙碌数和排队数。默认 `POST /some_call` 接收并原样返回 `{"something":"hello"}`，通过一个无权重的示例 worker 验证调度。单独在 `models` 中配置模型不会触发加载。
+
+接入业务时按这三处配置分工。
+
+1. 在 `src/` 内定义同步工厂，在 FastAPI 的 `lifespan` 中将工厂字典交给 `ModelScheduler`。工厂每次创建一个独立模型，按需预热，返回操作名到同步方法的映射，例如 `{"embed": model.encode}`。传入工厂本身，避免在模块导入时加载。CPU tokenizer、余弦计算、去重、排序等可直接留在业务层。
+2. 在 `config.yaml` 的 `model_pools` 中指定工厂、操作和副本数。只有被引用的工厂才会执行。每个操作只能指向一个池，多个接口可复用同一操作。例如注册了 `bge_m3` 和 `bge_reranker` 两个工厂后，可以用以下配置替换默认示例，同时替换示例入口的工厂注册和操作。
+
+   ```yaml
+   model_pools:
+     bge-m3:
+       model: bge_m3
+       operations: [embed]
+       workers: 3
+       max_queue: 32
+       queue_timeout: 30
+     reranker:
+       model: bge_reranker
+       operations: [rerank]
+       workers: 2
+       max_queue: 16
+       queue_timeout: 30
+   ```
+
+3. 路由声明使用 `openapi_extra=inference("embed")`，供 OpenAPI 和 `route_registry` 展示。实际推理在业务代码中调用 `await scheduler.run("embed", texts)`，一次调用只交给一个空闲副本。直接在入口处理的路由省略标记，登记结果中 `operation` 和 `pool` 都是 `null`。只检查加载状态使用 `scheduler.is_ready("rerank")`。若路由统一捕获异常，需放行 `PoolBusy` 和 `PoolUnavailable` 交给 `install_pool_handlers` 返回 503。
+
+每个 HTTP 进程都会创建一整套池，单卡部署保持 Uvicorn `workers=1`。每个推理 worker 有独立线程和模型实例，工厂和同步推理都在该线程运行。使用 CUDA 时可在工厂内为线程选择独立 CUDA stream，返回 CPU 数据。启动时依次加载，任一副本失败会关闭已创建的 worker 并中止启动。关闭时等待在途推理结束。
+
+池内按空闲顺序分配，全部忙碌时按请求到达顺序等待。默认每池 1 个副本，最多等待 32 个请求，排队超时 30 秒。设 `max_queue: 0` 可在全部忙碌时立即返回 503。超时只约束等待空闲副本的时间，取消请求后仍在执行的推理会继续占用副本直到完成。同卡增加副本会增加常驻显存和并发激活峰值，部署前用真实输入长度和批量逐步压测。
+
+从模板复用时一起引入 `common_utils/model_pool.py` 和 `common_utils/model_pool_api.py`，以及业务自己的工厂与配置。调度器仅用 Python 标准库，可运行 `uv run python -m unittest discover -s tests -v` 验证并发、取消、排队和清理。
 
 ## 服务启动方式（FastAPI）
 ### 推荐的本地启动方式

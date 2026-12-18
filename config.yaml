@@ -22,3 +22,12 @@ models:
       devices: "cuda"
       use_fp16: true
       device_map: "auto"
+
+# 只加载池引用的工厂。默认示例无需下载模型。
+model_pools:
+  example:
+    model: example
+    operations: [example]
+    workers: 1
+    max_queue: 32
+    queue_timeout: 30  # 秒，仅限制等待空闲副本的时间

@@ -1,15 +1,13 @@
-import logging
-from fastapi import FastAPI
-from pydantic import BaseModel
 from contextlib import asynccontextmanager
 
-from common_utils.logger import Logger
-from src.some_proj.some_file import(
-    some_func
-)
+from fastapi import FastAPI
+from pydantic import BaseModel
 
-LOGGER = Logger("some_proj_api").get_logger()
-logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+from common_utils.conf_loader import ConfigLoader
+from common_utils.logger import Logger
+from common_utils.model_pool import ModelScheduler
+from common_utils.model_pool_api import inference, install_pool_handlers, route_registry
+from src.some_proj.some_file import build_example
 
 
 class RequestItem(BaseModel):
@@ -22,54 +20,43 @@ class ResponseItem(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    LOGGER.info("==== Starting Harm Classifier API ====")
-
-    try:
-        something = some_func()
-        app.state.something = something
-        app.state.ready = True
-
-        LOGGER.info("something is loaded and API is READY.")
-
-    except Exception as e:
-        LOGGER.exception(f"Failed during startup: {e}")
-        raise e
-
-    try:
-        yield
-
-    finally:
-        LOGGER.info("Shutting down API...")
-
-        something = getattr(app.state, "something", None)
-        if something is not None:
-            LOGGER.info("Releasing model from memory...")
-            del app.state.model
-
-        app.state.ready = False
-
-        # if DEVICE == "cuda":
-        #     LOGGER.info("Clearing CUDA cache...")
-        #     torch.cuda.empty_cache()
-
-        LOGGER.info("API shutdown complete.")
+    logger = Logger("some_proj_api").get_logger()
+    scheduler = ModelScheduler(
+        ConfigLoader.load_module("model_pools"), {"example": build_example}
+    )
+    if not scheduler.pool_for("example"):
+        raise ValueError("Missing pool for example")
+    async with scheduler:
+        app.state.scheduler = scheduler
+        app.state.routes = route_registry(app, scheduler)
+        logger.info("Model pools ready: %s", scheduler.status())
+        try:
+            yield
+        finally:
+            del app.state.scheduler
+    logger.info("Model pools stopped")
 
 
 app = FastAPI(title="Something API", lifespan=lifespan)
+install_pool_handlers(app)
 
 
-@app.post("/some_call")
-async def some_function(request: RequestItem):
-    something = request.something
+@app.post("/some_call", openapi_extra=inference("example"))
+async def some_function(request: RequestItem) -> ResponseItem:
+    result = await app.state.scheduler.run("example", request.something)
+    return ResponseItem(something=result)
 
-    ...
 
-    return ResponseItem(
-        something=...
-    )
+@app.get("/health")
+async def health():
+    return {
+        "status": "ok",
+        "pools": app.state.scheduler.status(),
+        "routes": app.state.routes,
+    }
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("some_proj.api.server:app", host="0.0.0.0", port=8080, reload=False)
+    uvicorn.run(app, host="0.0.0.0", port=8080, workers=1)
