@@ -7,6 +7,7 @@
 - `.env` 环境变量管理。
 - 日志系统（支持定时清理、指定日志名）。
 - 单入口模型调度器，按操作选择模型池，支持独立排队、过载保护和就绪检查。
+- 可选服务管理台 `src/service_admin`：服务器性能监控 + Worker 池配置 + 保存后重启生效，带独立演示入口。
 - `systemd` 自启动服务模板。
 
 ## 目录说明
@@ -16,7 +17,7 @@
 
 `scripts/`：存放 Linux / Windows 自动更新代码的脚本示例。
 
-`data/`：用于存放项目运行过程中使用的数据（如缓存数据等），已被 Git 忽略。模型权重统一放在 `models/`。
+`data/`：用于存放项目运行过程中使用的数据（如缓存数据、管理台的 `worker_pool.json` 配置等），已被 Git 忽略。模型权重统一放在 `models/`。
 
 `logs/`：日志输出目录，由 `common_utils/logger.py` 自动创建和维护，支持：
 - 按天滚动。
@@ -35,10 +36,14 @@
 约定：
 - 一级目录（如 `some_proj`）：项目主逻辑。
 - api/ 子目录：对外服务入口（以 `FastAPI` 为例）。
+- `src/service_admin/`：可选服务管理台（管理 API + 静态前端 + 性能采样 + 配置存储 + 原地重启 runner + 独立演示），与具体业务/调度器解耦。
+- `src/scheduler/`：轻量异步调度器（无模型/Web 依赖）。
 e.g.
 ``` text
 src/
-└─some_proj/
+├─ scheduler/            # 异步调度器
+├─ service_admin/        # 可选管理台（demo.py 可独立预览，static/ 为前端）
+└─ some_proj/
    ├─ some_file.py        # 项目核心逻辑
    └─ api/
       └─ server.py        # 服务启动入口
@@ -88,6 +93,51 @@ src/
 池内按空闲顺序分配，全部忙碌时按请求到达顺序等待。默认每池 1 个副本，最多等待 32 个请求，排队超时 30 秒。设 `max_queue: 0` 可在全部忙碌时立即返回 503。超时只约束等待空闲副本的时间，取消请求后仍在执行的推理会继续占用副本直到完成。同卡增加副本会增加常驻显存和并发激活峰值，部署前用真实输入长度和批量逐步压测。
 
 从模板复用时一起引入 `common_utils/model_pool.py` 和 `common_utils/model_pool_api.py`，以及业务自己的工厂与配置。调度器仅用 Python 标准库，可运行 `uv run python -m unittest discover -s tests -v` 验证并发、取消、排队和清理。
+
+## 可选管理台（src/service_admin）
+
+面向“一个入口 API + 多个独立 Worker/模型进程”的服务，模板附带一个可直接复用的运维管理台（Strata 风格前端 + FastAPI 后端）；它与上面的 `common_utils.model_pool` 示例相互独立，默认不挂到 `some_proj`。
+
+独立预览：
+
+```bash
+uv run python -m src.service_admin.demo --port 8090
+# 浏览器打开 http://127.0.0.1:8090/admin/
+```
+
+演示入口用 `src.scheduler` 调度进程内异步 Demo Worker，可直接体验完整交互：
+
+- **服务器性能 card**：CPU、内存、GPU 利用率/显存/温度/功耗（有 `nvidia-smi` 时）、请求速率（近 30s）、P50/P95 延迟、处理中/排队、就绪 Worker、累计请求/错误、运行时长等，每 2 秒采样并显示趋势 sparkline。
+- **Worker 池配置 card**：增删/启用 Worker、配置名称与设备（`cuda:N`/`cpu`）、队列上限、请求超时；保存到 `data/worker_pool.json`，提示“配置待生效”；点击“重启服务”并确认后重启，页面会等新进程的 Worker 就绪后提示成功。
+- **鉴权**：管理写接口默认无鉴权（内网服务）。设置环境变量 `SERVICE_ADMIN_TOKEN`（仅 ASCII）后，`PUT /admin/api/pool` 与 `POST /admin/api/restart` 需要 `X-Admin-Token` 或 `Authorization: Bearer <token>`，管理页会出现令牌输入框。
+- **重启**：`src/service_admin/runner.py` 的 `run_service(create_app, module=..., host=..., port=...)` 在收到重启请求后优雅退出并原地 `os.execv`；systemd 的 `Restart=always` 仍兜底异常退出。
+
+接入自己的项目：
+
+1. 在 FastAPI 应用创建时准备一个工作池对象（可替换 `DemoPool`；真实模型服务建议每个 Worker 独立进程，参考 tone_model 的 `src/tone_service`），实现 `stats()`、`workers_snapshot()`、`model_info`、`ready_count`、`config_snapshot()`；没有工作池时传 `pool=None`，页面显示“未接入”，但配置保存/重启仍可用。
+2. 创建 `PerformanceMonitor(stats_provider=pool.stats, metrics=metrics, started_at=started_at)`，在 lifespan 中 `await monitor.start()` / `stop()`。
+3. 调用：
+   ```python
+   from src.service_admin import PerformanceMonitor, PoolConfigStore, RequestMetrics, register_admin, run_service
+
+   store = PoolConfigStore(Path("data/worker_pool.json"), pool_defaults)
+   metrics = RequestMetrics()
+   monitor = PerformanceMonitor(pool.stats, metrics, started_at=started_at)
+   register_admin(app, store=store, monitor=monitor, metrics=metrics, pool=pool,
+                  on_restart=on_restart, admin_token=os.getenv("SERVICE_ADMIN_TOKEN", ""),
+                  labels={"title": "服务管理台", "pool_title": "Worker 池配置"})
+   ```
+   入口用 `run_service(create_app, module=__spec__.name, host=host, port=port)` 启动即可支持服务内重启；若用 `uvicorn src.xxx.api.server:app` 这类非标准入口，重启接口返回 503。
+4. 管理接口：`GET /admin/api/status`、`GET/PUT /admin/api/pool`、`POST /admin/api/restart`；静态资源在 `src/service_admin/static/`，页面文案可通过 `register_admin(..., labels={...})` 覆盖（支持 `title/subtitle/pool_title/pool_description/dependency/model`）。
+5. 页面配置结构：
+   ```json
+   {
+     "workers": [{"id": "worker-1", "device": "cuda:0", "enabled": true}],
+     "max_queue_size": 256,
+     "request_timeout_s": 120
+   }
+   ```
+   `SERVICE_ADMIN_TOKEN` 只放 `.env`；`SERVICE_HOST`/`SERVICE_PORT` 可用于演示入口覆盖监听地址/端口。
 
 ## 服务启动方式（FastAPI）
 ### 推荐的本地启动方式

@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>服务管理台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232f6fed'/%3E%3Cpath d='M18 22h28M32 22v22' stroke='white' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="page">
+  <header class="page-head">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">S</div>
+      <div>
+        <div class="eyebrow">SERVICE ADMIN</div>
+        <h1 id="page-title">服务管理台</h1>
+        <p class="subtitle" id="page-subtitle">单入口 API · Worker 池配置 · 监控与重启</p>
+      </div>
+    </div>
+    <div class="head-tools">
+      <span id="status-badge" class="badge badge-neutral" role="status">连接中…</span>
+      <div id="token-box" class="token-box" hidden>
+        <label for="admin-token">管理员令牌</label>
+        <input id="admin-token" type="password" autocomplete="off" placeholder="SERVICE_ADMIN_TOKEN">
+      </div>
+      <button id="refresh-btn" class="btn btn-ghost" type="button">刷新</button>
+    </div>
+  </header>
+
+  <div id="restart-banner" class="banner banner-warn" role="status" hidden>
+    <div class="banner-text">
+      <strong id="banner-title">配置待生效</strong>
+      <span id="restart-banner-text">Worker 池配置已保存，重启服务后生效。</span>
+    </div>
+    <button id="banner-restart-btn" class="btn btn-warn" type="button">重启服务</button>
+  </div>
+
+  <main>
+    <section class="card" id="performance-card" aria-labelledby="perf-title">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">SERVER</div>
+          <h2 id="perf-title">服务器性能</h2>
+        </div>
+        <div class="head-note" id="host-meta">–</div>
+      </div>
+
+      <div class="metrics-grid">
+        <article class="metric">
+          <div class="metric-top"><span class="metric-label">CPU 使用率</span><span class="metric-tag" id="m-cpu-sub">–</span></div>
+          <div class="metric-reading"><span class="metric-value" id="m-cpu">–</span><span class="metric-unit">%</span></div>
+          <div class="spark" id="spark-cpu" role="img" aria-label="CPU 使用率趋势"></div>
+        </article>
+        <article class="metric">
+          <div class="metric-top"><span class="metric-label">内存占用</span><span class="metric-tag" id="m-mem-sub">–</span></div>
+          <div class="metric-reading"><span class="metric-value" id="m-mem">–</span><span class="metric-unit">%</span></div>
+          <div class="spark" id="spark-mem" role="img" aria-label="内存占用趋势"></div>
+        </article>
+        <article class="metric">
+          <div class="metric-top"><span class="metric-label">GPU 使用率</span><span class="metric-tag" id="m-gpu-sub">–</span></div>
+          <div class="metric-reading"><span class="metric-value" id="m-gpu">–</span><span class="metric-unit">%</span></div>
+          <div class="spark" id="spark-gpu" role="img" aria-label="GPU 使用率趋势"></div>
+        </article>
+        <article class="metric">
+          <div class="metric-top"><span class="metric-label">显存占用</span><span class="metric-tag" id="m-vram-sub">–</span></div>
+          <div class="metric-reading"><span class="metric-value" id="m-vram">–</span><span class="metric-unit">%</span></div>
+          <div class="spark" id="spark-vram" role="img" aria-label="显存占用趋势"></div>
+        </article>
+        <article class="metric">
+          <div class="metric-top"><span class="metric-label">请求速率</span><span class="metric-tag" id="m-rps-sub">–</span></div>
+          <div class="metric-reading"><span class="metric-value" id="m-rps">–</span><span class="metric-unit">req/s</span></div>
+          <div class="spark" id="spark-rps" role="img" aria-label="请求速率趋势"></div>
+        </article>
+      </div>
+
+      <div class="device-strip" id="gpu-strip" hidden></div>
+
+      <dl class="facts-grid">
+        <div><dt>P50 延迟</dt><dd id="fact-p50">–</dd></div>
+        <div><dt>P95 延迟</dt><dd id="fact-p95">–</dd></div>
+        <div><dt>正在处理 / 排队</dt><dd id="fact-inflight">–</dd></div>
+        <div><dt>就绪 Worker</dt><dd id="fact-workers">–</dd></div>
+        <div><dt>累计请求 / 错误</dt><dd id="fact-total">–</dd></div>
+        <div><dt>服务运行时长</dt><dd id="fact-uptime">–</dd></div>
+        <div><dt id="label-dependency">外部依赖</dt><dd id="fact-prior">–</dd></div>
+        <div><dt id="label-model">运行实例</dt><dd id="fact-model">–</dd></div>
+      </dl>
+    </section>
+
+    <section class="card" id="pool-card" aria-labelledby="pool-title">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">WORKER POOL</div>
+          <h2 id="pool-title">Worker 池配置</h2>
+          <p class="hint" id="pool-description">每个 Worker 是可独立配置的处理单元；保存配置后需重启服务生效。</p>
+        </div>
+        <div class="pool-state" id="pool-state"></div>
+      </div>
+
+      <div class="pool-live">
+        <div class="section-label">运行状态 <span class="muted" id="pool-runtime-summary"></span></div>
+        <div id="worker-status-list" class="worker-status-list"></div>
+      </div>
+
+      <div class="section-label">Worker 列表</div>
+      <div class="table-wrap">
+        <table class="worker-table">
+          <thead>
+            <tr>
+              <th scope="col">Worker 名称</th>
+              <th scope="col">设备</th>
+              <th scope="col">并发槽位</th>
+              <th scope="col">启用</th>
+              <th scope="col"><span class="sr-only">删除</span></th>
+            </tr>
+          </thead>
+          <tbody id="worker-rows"></tbody>
+        </table>
+      </div>
+      <datalist id="device-options"></datalist>
+      <button id="add-worker-btn" class="btn btn-ghost add-worker" type="button">＋ 添加 Worker</button>
+
+      <details class="advanced">
+        <summary>调度设置</summary>
+        <div class="advanced-grid">
+          <label class="field">
+            <span>队列上限</span>
+            <input id="cfg-queue" type="number" min="1" max="100000" step="1">
+            <small>排队中的请求超过上限时立即返回 503</small>
+          </label>
+          <label class="field">
+            <span>请求超时（秒）</span>
+            <input id="cfg-timeout" type="number" min="1" max="3600" step="1">
+            <small>覆盖排队 + 推理的总时长</small>
+          </label>
+        </div>
+      </details>
+
+      <div id="form-error" class="form-error" role="alert" hidden></div>
+
+      <div class="pool-actions">
+        <div class="pool-actions-hint" id="pool-hint"></div>
+        <div class="btn-row">
+          <button id="reset-btn" class="btn btn-ghost" type="button">还原</button>
+          <button id="save-btn" class="btn btn-primary" type="button">保存配置</button>
+          <button id="restart-btn" class="btn btn-danger" type="button">重启服务</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    配置落盘位置：<code id="config-path">data/worker_pool.json</code>
+    <span class="foot-sep">·</span>
+    <a href="/docs" target="_blank" rel="noreferrer">API 文档</a>
+  </footer>
+</div>
+
+<div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+<dialog id="confirm-dialog" class="dialog">
+  <form method="dialog">
+    <div class="dialog-icon" aria-hidden="true">!</div>
+    <h3 id="confirm-title">重启服务？</h3>
+    <p id="confirm-message"></p>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" value="cancel" type="submit">取消</button>
+      <button class="btn btn-danger" value="confirm" type="submit" id="confirm-ok">确认重启</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>
