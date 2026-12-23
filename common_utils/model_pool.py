@@ -2,10 +2,11 @@
 
 import asyncio
 import math
-from collections import deque
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from inspect import iscoroutinefunction
+
+from src.scheduler import QueueFullError, RunCancelledError, RunState, Scheduler
 
 Factory = Callable[[], Mapping[str, Callable]]
 
@@ -51,12 +52,27 @@ class _Pool:
         ):
             raise ValueError(f"{name}: queue_timeout must be positive and finite")
         self.executors = []
-        self.idle = deque()
-        self.slots = asyncio.Semaphore(self.workers)
-        self.waiting = 0
+        self.engine = Scheduler()
         self.ready = False
 
+    @staticmethod
+    def _bind(executor, handlers):
+        async def handle(item):
+            operation, args, kwargs = item.payload
+            future = asyncio.get_running_loop().run_in_executor(
+                executor, lambda: handlers[operation](*args, **kwargs)
+            )
+            try:
+                return await asyncio.shield(future)
+            except asyncio.CancelledError:
+                # Native inference cannot be interrupted. Keep the slot reserved.
+                await future
+                raise
+
+        return handle
+
     async def start(self):
+        self.engine = Scheduler(max_queue_size=self.max_queue or None)
         # Sequential loading bounds the peak during e.g. FP32 -> FP16 conversion.
         for index in range(self.workers):
             executor = ThreadPoolExecutor(1, thread_name_prefix=f"{self.name}-{index}")
@@ -69,58 +85,60 @@ class _Pool:
             for op in self.operations:
                 if not callable(handlers.get(op)) or iscoroutinefunction(handlers[op]):
                     raise ValueError(f"{self.name}: expected synchronous {op!r}")
-            self.idle.append((executor, handlers))
+            self.engine.register_worker(
+                f"{self.name}-{index + 1}",
+                capacity=1,
+                handler=self._bind(executor, handlers),
+            )
         self.ready = True
 
     def status(self):
+        stats = self.engine.stats()
         return {
             "workers": self.workers,
             "ready": self.workers if self.ready else 0,
-            "busy": len(self.executors) - len(self.idle),
-            "waiting": self.waiting,
+            "busy": stats.reserved,
+            "waiting": stats.queued,
             "operations": list(self.operations),
         }
 
     async def run(self, operation, *args, **kwargs):
         if not self.ready:
             raise PoolUnavailable(self.name)
-        if self.waiting >= len(self.idle) + self.max_queue:
+        if self.max_queue == 0 and self.engine.stats().reserved >= self.workers:
             raise PoolBusy(self.name)
-        self.waiting += 1
         try:
-            async with asyncio.timeout(self.timeout):
-                await self.slots.acquire()
-        except TimeoutError as exc:
+            handle = self.engine.submit((operation, args, kwargs))
+        except QueueFullError as exc:
             raise PoolBusy(self.name) from exc
+
+        # Queue deadline only. Scheduler.timeout covers execution as well.
+        expired = False
+
+        def expire():
+            nonlocal expired
+            if handle.state is RunState.QUEUED:
+                expired = handle.cancel()
+
+        timer = asyncio.get_running_loop().call_later(self.timeout, expire)
+        try:
+            return await handle.wait()
+        except asyncio.CancelledError:
+            handle.cancel()
+            raise
+        except RunCancelledError as exc:
+            if expired:
+                raise PoolBusy(self.name) from exc
+            raise PoolUnavailable(self.name) from exc
         finally:
-            self.waiting -= 1
-        if not self.ready:
-            self.slots.release()
-            raise PoolUnavailable(self.name)
-        worker = self.idle.popleft()
-        executor, handlers = worker
-
-        def release(done):
-            # The calling request can disappear while native inference continues.
-            # Consume any late error and release only when the thread actually ends.
-            if not done.cancelled():
-                done.exception()
-            if self.ready:
-                self.idle.append(worker)
-            self.slots.release()
-
-        future = asyncio.get_running_loop().run_in_executor(
-            executor, lambda: handlers[operation](*args, **kwargs)
-        )
-        future.add_done_callback(release)
-        return await asyncio.shield(future)
+            timer.cancel()
 
     async def close(self):
         self.ready = False
+        await self.engine.shutdown()
         for executor in self.executors:
             await asyncio.to_thread(executor.shutdown)
         self.executors.clear()
-        self.idle.clear()
 
 
 class ModelScheduler:

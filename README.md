@@ -1,5 +1,37 @@
 # Python Service Template (uv-based)
 
+## 快速启动
+
+在项目根目录使用 Python 3.12 和 uv。默认示例无需权重，输入什么就返回什么。
+
+```bash
+uv sync
+uv run -m src.some_proj.api.server
+```
+
+已有已安装 Web 依赖的项目环境时，可用 `uv run --no-sync -m src.some_proj.api.server` 跳过依赖同步。
+
+打开 [管理台](http://127.0.0.1:8080/admin/)、[API 文档](http://127.0.0.1:8080/docs) 或 [健康检查](http://127.0.0.1:8080/health)。在 API 文档中调用 `POST /some_call`，提交 `{"something":"hello"}`。管理台的请求统计忽略管理请求及健康探针。
+
+默认绑定回环地址。用 `SERVICE_HOST` 和 `SERVICE_PORT` 修改监听地址和端口。对外开放前设置独立的 ASCII 随机令牌 `SERVICE_ADMIN_TOKEN`，在网关限制整个 `/admin` 路径并启用 TLS。管理令牌只保护写入与重启，状态和页面可读。未设令牌时主入口只接受回环客户端的管理写请求，反向代理转发也可能来自回环地址。无需管理台时设 `admin.enabled: false`。
+
+### 调整副本并验证
+
+1. 默认使用项目根目录的 `config.yaml`。页面直接修改该文件会使 Git 工作区出现改动。部署时建议先复制到仓库外，将 `SERVICE_CONFIG` 设为副本的绝对路径，并给服务账号文件和所在目录的写权限。
+2. 在管理台将 example 副本数改为 2，保存。页面重新读取磁盘值，运行状态仍显示 1。每个池仅允许修改 `workers`、`max_queue`、`queue_timeout`。保存时检查文件版本并原子替换 YAML，池段内的注释和排版会重写。遇到 409 请刷新并重新编辑。每份配置仅由一个服务进程管理。
+3. 点重启并确认。旧进程停止接收请求后重新执行入口，期间会短暂不可用。页面检测启动标识变化和副本就绪情况，确认 `/health` 中 `pools.example.ready` 为 2。直接用 ASGI 启动 `src.some_proj.api.server:app` 时，请由进程管理器重启。
+4. 启动失败会退出，无法自动回滚。恢复之前的 YAML 再启动。Linux 上可查看服务 cgroup 内存占用、上限和 OOM 计数，控制器不可用时显示不可用。
+
+![浅色主题下的运行配置](docs/images/admin-light.png)
+
+![深色主题下已保存、待重启的配置](docs/images/admin-dark.png)
+
+### 从母版创建独立项目
+
+从已验证的提交或标签创建独立仓库，记录来源提交号并保留自己的依赖锁。后续只按需移植母版改进。主入口示例在 `src/some_proj/api/server.py`。新服务复用 `common_utils.model_service.create_model_app(router, factories, on_restart=on_restart)`，只需提供 FastAPI 路由、工厂映射与匹配的 YAML。工厂可用闭包绑定各自的模型路径和参数。请同步修改启动器的 `module` 路径，确保重启进入本项目。
+
+`src/scheduler/core.py` 统一负责排队、选 worker、容量和取消。`ModelScheduler` 为每个模型池建立一个独立的 Scheduler，负责按操作分池、加载模型、绑定专用线程，并将排队超时与执行超时区分开。管理台直接从同一个调度器获取运行数据。双池接入、鉴权及配置重载示例见 `tests/test_model_service.py`。运行 `uv run python -m pytest -q` 验证。
+
 ## 基础说明
 这是一个基于 **uv** 管理 Python 依赖的项目模板，适合用于 **模型服务 / API 服务 / 长期运行的 Linux 后台服务** 等。
 模板内置了包括 uv 项目默认文件，以及如下自定义文件：
@@ -90,13 +122,13 @@ src/
 
 每个 HTTP 进程都会创建一整套池，单卡部署保持 Uvicorn `workers=1`。每个推理 worker 有独立线程和模型实例，工厂和同步推理都在该线程运行。使用 CUDA 时可在工厂内为线程选择独立 CUDA stream，返回 CPU 数据。启动时依次加载，任一副本失败会关闭已创建的 worker 并中止启动。关闭时等待在途推理结束。
 
-池内按空闲顺序分配，全部忙碌时按请求到达顺序等待。默认每池 1 个副本，最多等待 32 个请求，排队超时 30 秒。设 `max_queue: 0` 可在全部忙碌时立即返回 503。超时只约束等待空闲副本的时间，取消请求后仍在执行的推理会继续占用副本直到完成。同卡增加副本会增加常驻显存和并发激活峰值，部署前用真实输入长度和批量逐步压测。
+池内从空闲副本中优先选择最久未分配任务的副本，全部忙碌时按请求到达顺序等待。默认每池 1 个副本，最多等待 32 个请求，排队超时 30 秒。设 `max_queue: 0` 可在全部忙碌时立即返回 503。超时只约束等待空闲副本的时间，取消请求后仍在执行的推理会继续占用副本直到完成。同卡增加副本会增加常驻显存和并发激活峰值，部署前用真实输入长度和批量逐步压测。
 
-从模板复用时一起引入 `common_utils/model_pool.py` 和 `common_utils/model_pool_api.py`，以及业务自己的工厂与配置。调度器仅用 Python 标准库，可运行 `uv run python -m unittest discover -s tests -v` 验证并发、取消、排队和清理。
+复用时保留 `common_utils/`、`src/scheduler/`、`src/service_admin/` 及其静态资源。调度器仅用 Python 标准库，可运行 `uv run python -m unittest discover -s tests -v` 验证并发、取消、排队和清理。
 
 ## 可选管理台（src/service_admin）
 
-面向“一个入口 API + 多个独立 Worker/模型进程”的服务，模板附带一个可直接复用的运维管理台（Strata 风格前端 + FastAPI 后端）；它与上面的 `common_utils.model_pool` 示例相互独立，默认不挂到 `some_proj`。
+主入口已接入 YAML 多模型池。以下为兼容旧项目的 JSON Worker 管理模式，沿用同一个管理台和调度内核。旧模式的设备、增删 Worker 和总超时设置仅用于以下独立示例。
 
 独立预览：
 
@@ -109,10 +141,10 @@ uv run python -m src.service_admin.demo --port 8090
 
 - **服务器性能 card**：CPU、内存、GPU 利用率/显存/温度/功耗（有 `nvidia-smi` 时）、请求速率（近 30s）、P50/P95 延迟、处理中/排队、就绪 Worker、累计请求/错误、运行时长等，每 2 秒采样并显示趋势 sparkline。
 - **Worker 池配置 card**：增删/启用 Worker、配置名称与设备（`cuda:N`/`cpu`）、队列上限、请求超时；保存到 `data/worker_pool.json`，提示“配置待生效”；点击“重启服务”并确认后重启，页面会等新进程的 Worker 就绪后提示成功。
-- **鉴权**：管理写接口默认无鉴权（内网服务）。设置环境变量 `SERVICE_ADMIN_TOKEN`（仅 ASCII）后，`PUT /admin/api/pool` 与 `POST /admin/api/restart` 需要 `X-Admin-Token` 或 `Authorization: Bearer <token>`，管理页会出现令牌输入框。
+- **鉴权**：旧 JSON 演示写接口默认无鉴权，仅供本机预览。设置环境变量 `SERVICE_ADMIN_TOKEN`（仅 ASCII）后，`PUT /admin/api/pool` 与 `POST /admin/api/restart` 需要 `X-Admin-Token` 或 `Authorization: Bearer <token>`，管理页会出现令牌输入框。
 - **重启**：`src/service_admin/runner.py` 的 `run_service(create_app, module=..., host=..., port=...)` 在收到重启请求后优雅退出并原地 `os.execv`；systemd 的 `Restart=always` 仍兜底异常退出。
 
-接入自己的项目：
+兼容旧 JSON 工作池的接入方法：
 
 1. 在 FastAPI 应用创建时准备一个工作池对象（可替换 `DemoPool`；真实模型服务建议每个 Worker 独立进程，参考 tone_model 的 `src/tone_service`），实现 `stats()`、`workers_snapshot()`、`model_info`、`ready_count`、`config_snapshot()`；没有工作池时传 `pool=None`，页面显示“未接入”，但配置保存/重启仍可用。
 2. 创建 `PerformanceMonitor(stats_provider=pool.stats, metrics=metrics, started_at=started_at)`，在 lifespan 中 `await monitor.start()` / `stop()`。

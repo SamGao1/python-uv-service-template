@@ -31,3 +31,7 @@ model_pools:
     workers: 1
     max_queue: 32
     queue_timeout: 30  # 秒，仅限制等待空闲副本的时间
+
+admin:
+  enabled: true
+  title: 模型服务管理台

@@ -11,9 +11,10 @@ from __future__ import annotations
 import asyncio
 import math
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Awaitable, Callable, Generic, TypeVar
+from typing import Any, TypeVar
 from uuid import uuid4
 
 T = TypeVar("T")
@@ -60,7 +61,7 @@ class RunTimeoutError(SchedulerError):
 
 
 @dataclass(frozen=True, slots=True)
-class WorkItem(Generic[T]):
+class WorkItem[T]:
     """Opaque job handed to a worker handler."""
 
     run_id: str
@@ -81,7 +82,7 @@ class SchedulerStats:
 
 
 @dataclass(slots=True, eq=False)
-class _Worker(Generic[T, R]):
+class _Worker[T, R]:
     worker_id: str
     capacity: int
     handler: WorkerHandler[T, R]
@@ -91,7 +92,7 @@ class _Worker(Generic[T, R]):
 
 
 @dataclass(slots=True, eq=False)
-class _Run(Generic[T, R]):
+class _Run[T, R]:
     run_id: str
     payload: T
     cost: int
@@ -106,10 +107,10 @@ class _Run(Generic[T, R]):
     done: asyncio.Future[R] | None = None
 
 
-class RunHandle(Generic[T, R]):
+class RunHandle[T, R]:
     """Caller-facing handle; the same result is delivered to every waiter."""
 
-    def __init__(self, scheduler: "Scheduler[T, R]", run: _Run[T, R]) -> None:
+    def __init__(self, scheduler: Scheduler[T, R], run: _Run[T, R]) -> None:
         self._scheduler = scheduler
         self._run = run
 
@@ -145,7 +146,7 @@ class RunHandle(Generic[T, R]):
         return self.wait().__await__()
 
 
-class Scheduler(Generic[T, R]):
+class Scheduler[T, R]:
     """Async dispatcher for workers with integer slot capacity.
 
     A run reserves `cost` slots on one worker per attempt. A retry is a new
@@ -320,10 +321,10 @@ class Scheduler(Generic[T, R]):
             await asyncio.gather(*running_tasks, return_exceptions=True)
         self._workers.clear()
 
-    async def __aenter__(self) -> "Scheduler[T, R]":
+    async def __aenter__(self) -> Scheduler[T, R]:
         return self
 
-    async def __aexit__(self, *exc_info: Any) -> None:
+    async def __aexit__(self, *exc_info: object) -> None:
         await self.shutdown()
 
     def _check_open(self) -> None:
@@ -369,6 +370,15 @@ class Scheduler(Generic[T, R]):
                 attempt=run.attempts_started,
             )
             run.task = self._loop.create_task(self._execute(run, worker, item))
+            run.task.add_done_callback(
+                lambda task, current=run, owner=worker: self._ensure_release(task, current, owner)
+            )
+
+    def _ensure_release(self, task, run, worker):
+        # Cancellation before the first coroutine step skips _execute entirely.
+        if task.cancelled() and run.task is task and run.worker is worker:
+            self._release(run, worker)
+            self._dispatch()
 
     async def _execute(
         self,
@@ -388,7 +398,7 @@ class Scheduler(Generic[T, R]):
                 self._dispatch()
                 raise
             error = RuntimeError("worker handler was cancelled unexpectedly")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - propagate arbitrary worker failures to the caller
             error = exc
         if not released:
             self._release(run, worker)

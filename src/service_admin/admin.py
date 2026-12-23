@@ -1,7 +1,7 @@
 """管理台后端：挂载 /admin/ 静态页，提供状态/配置/重启接口。
 
 接入方只需要提供：
-  - store: PoolConfigStore（worker_pool.json 落盘）
+  - store: ModelPoolStore（业务 YAML）或 PoolConfigStore（兼容 JSON）
   - monitor: PerformanceMonitor（或任何有 system/history/devices 方法的对象）
   - metrics: RequestMetrics（可选）
   - pool: 可选工作池对象，约定 stats()/workers_snapshot()/model_info/ready_count/config_snapshot()
@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import os
@@ -16,10 +17,14 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict
 
+from .cgroup import read_cgroup_memory
+from .model_config import ModelPoolStore, RevisionConflict
 from .pool_config import PoolConfig, PoolConfigStore
 
 logger = logging.getLogger("service_admin")
@@ -27,6 +32,9 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def _require_admin(request: Request, expected_token: str) -> None:
+    origin = request.headers.get("origin")
+    if origin and origin != str(request.base_url).rstrip("/"):
+        raise HTTPException(403, "禁止跨站管理操作")
     if not expected_token:
         return
     supplied = request.headers.get("x-admin-token") or ""
@@ -51,7 +59,13 @@ def _running_config(pool, store: PoolConfigStore, saved: PoolConfig | None) -> P
     return store.defaults.model_copy(deep=True)
 
 
-def register_admin(app: FastAPI, *, store: PoolConfigStore, monitor, metrics=None, pool=None,
+class PoolUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str
+    pools: dict[str, dict]
+
+
+def register_admin(app: FastAPI, *, store: PoolConfigStore | ModelPoolStore, monitor, metrics=None, pool=None,
                    on_restart=None, admin_token: str = "", dependency_provider=None,
                    labels: dict | None = None, version: str = "0.1.0",
                    boot_id: str | None = None, started_at: float | None = None,
@@ -63,6 +77,12 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore, monitor, metrics=Non
     boot_id = boot_id or uuid4().hex[:12]
     started_at = started_at or time.time()
     labels = dict(labels or {})
+
+    def authorize_write(request):
+        _require_admin(request, token)
+        local = request.client and request.client.host in ("127.0.0.1", "::1")
+        if isinstance(store, ModelPoolStore) and not token and not local:
+            raise HTTPException(403, "远程修改模型池或重启前请设置 SERVICE_ADMIN_TOKEN")
 
     def _saved_and_running():
         saved_error = None
@@ -77,6 +97,11 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore, monitor, metrics=Non
         return saved, running, saved_error
 
     def _pool_payload() -> dict:
+        if isinstance(store, ModelPoolStore):
+            try:
+                return {**store.snapshot(), "admin_auth_required": bool(token)}
+            except (ValueError, TypeError, OSError, KeyError, yaml.YAMLError) as exc:
+                raise HTTPException(503, "配置文件不可用，请检查 YAML 和模型池定义") from exc
         saved, running, saved_error = _saved_and_running()
         devices = monitor.devices() if monitor is not None and hasattr(monitor, "devices") else [
             {"value": "cuda:0", "label": "cuda:0"}, {"value": "cpu", "label": "CPU"}]
@@ -94,6 +119,15 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore, monitor, metrics=Non
         }
 
     def _pool_runtime() -> dict:
+        if isinstance(store, ModelPoolStore):
+            pools = pool.status()
+            return {
+                "active": True, "pools": pools,
+                "ready_count": sum(p["ready"] for p in pools.values()),
+                "stats": {"queued": sum(p["waiting"] for p in pools.values()),
+                          "running": sum(p["busy"] for p in pools.values())},
+                "model": {"run": " / ".join(pools)},
+            }
         if pool is None:
             return {
                 "active": False,
@@ -131,12 +165,12 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore, monitor, metrics=Non
         return {"enabled": False}
 
     @app.get("/admin/api/status")
-    def admin_status(request: Request):
+    async def admin_status(request: Request):
         pool_data = _pool_runtime()
         system = monitor.system() if monitor is not None else {}
         history = monitor.history() if monitor is not None and hasattr(monitor, "history") else []
         devices = monitor.devices() if monitor is not None and hasattr(monitor, "devices") else []
-        pool_payload = _pool_payload()
+        pool_payload = await asyncio.to_thread(_pool_payload)
         return {
             "service": {
                 "name": "service",
@@ -149,16 +183,8 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore, monitor, metrics=Non
                 "status": _service_status(pool_data),
                 "labels": labels,
             },
-            "pool_config": {
-                "saved": pool_payload["saved"],
-                "running": pool_payload["running"],
-                "saved_hash": pool_payload["saved_hash"],
-                "running_hash": pool_payload["running_hash"],
-                "restart_required": pool_payload["restart_required"],
-                "saved_error": pool_payload["saved_error"],
-                "config_path": pool_payload["config_path"],
-                "defaults": pool_payload["defaults"],
-            },
+            "pool_config": pool_payload,
+            "cgroup_memory": read_cgroup_memory(),
             "devices": devices,
             "admin_auth_required": bool(token),
             "pool": pool_data,
@@ -172,21 +198,34 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore, monitor, metrics=Non
     def admin_pool(request: Request):
         return _pool_payload()
 
-    @app.put("/admin/api/pool")
-    def admin_pool_put(body: PoolConfig, request: Request):
-        _require_admin(request, token)
-        try:
-            store.save(body)
-        except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"配置保存失败：{exc}") from exc
-        logger.info("worker pool config saved: workers=%s queue=%s timeout=%s",
-                    [f"{worker.id}:{worker.device}:{'on' if worker.enabled else 'off'}" for worker in body.workers],
-                    body.max_queue_size, body.request_timeout_s)
-        return _pool_payload()
+    if isinstance(store, ModelPoolStore):
+        @app.put("/admin/api/pool")
+        def update_pools(body: PoolUpdate, request: Request):
+            authorize_write(request)
+            try:
+                return store.save(body.revision, body.pools)
+            except RevisionConflict as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except (TypeError, ValueError, yaml.YAMLError) as exc:
+                raise HTTPException(422, str(exc)) from exc
+            except OSError as exc:
+                raise HTTPException(500, "配置文件写入失败") from exc
+    else:
+        @app.put("/admin/api/pool")
+        def admin_pool_put(body: PoolConfig, request: Request):
+            authorize_write(request)
+            try:
+                store.save(body)
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=f"配置保存失败：{exc}") from exc
+            logger.info("worker pool config saved: workers=%s queue=%s timeout=%s",
+                        [f"{worker.id}:{worker.device}:{'on' if worker.enabled else 'off'}" for worker in body.workers],
+                        body.max_queue_size, body.request_timeout_s)
+            return _pool_payload()
 
     @app.post("/admin/api/restart")
     async def admin_restart(request: Request):
-        _require_admin(request, token)
+        authorize_write(request)
         if on_restart is None:
             raise HTTPException(status_code=503, detail="当前启动方式不支持服务内重启，请手动重启服务")
         on_restart()

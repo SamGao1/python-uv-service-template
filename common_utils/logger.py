@@ -1,17 +1,17 @@
-import os
 import logging
+import os
 from logging.handlers import TimedRotatingFileHandler
 
 from .conf_loader import ConfigLoader
 
 
 class Logger:
-    def __init__(self, log_name=None):
+    def __init__(self, log_name=None, *, config=None):
         """
         Initialize logger configuration
         :param log_name: log file name, default 'run.log'
         """
-        log_config = ConfigLoader.load_module("logging")
+        log_config = config if config is not None else ConfigLoader.load_module("logging")
 
         log_dir = log_config.get("log_dir", "./logs")
         log_level = getattr(logging, log_config.get("log_level", "INFO").upper(), logging.INFO)

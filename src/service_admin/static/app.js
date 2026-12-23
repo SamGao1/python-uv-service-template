@@ -33,7 +33,13 @@
     return JSON.parse(JSON.stringify(value));
   }
 
+  function workerCount(config) {
+    if (config.pools) return Object.values(config.pools).reduce((n, p) => n + p.workers, 0);
+    return (config.workers || []).filter(w => w.enabled).length;
+  }
+
   function clonePool(pool) {
+    if (pool && pool.pools) return clone(pool);
     const workers = (pool && Array.isArray(pool.workers) ? pool.workers : []).map((worker) => ({
       id: String(worker.id == null ? '' : worker.id),
       device: String(worker.device == null ? 'cuda:0' : worker.device),
@@ -129,6 +135,13 @@
   function syncFormFromDom() {
     if (!state.form) return;
     const rows = Array.from($('worker-rows').querySelectorAll('tr'));
+    if (state.form.pools) {
+      rows.forEach(row => {
+        const config = state.form.pools[row.dataset.pool];
+        row.querySelectorAll('input').forEach(el => { config[el.dataset.field] = el.valueAsNumber; });
+      });
+      return;
+    }
     state.form.workers = rows.map((row) => ({
       id: row.querySelector('[data-field="id"]').value.trim(),
       device: row.querySelector('[data-field="device"]').value.trim(),
@@ -143,6 +156,14 @@
   function validateForm() {
     const form = state.form;
     if (!form) return '配置尚未加载';
+    if (form.pools) {
+      for (const p of Object.values(form.pools)) {
+        if (!Number.isInteger(p.workers) || p.workers < 1) return '副本数必须为正整数';
+        if (!Number.isInteger(p.max_queue) || p.max_queue < 0) return '队列上限必须为非负整数';
+        if (!(p.queue_timeout > 0)) return '排队超时必须大于零';
+      }
+      return '';
+    }
     if (!Array.isArray(form.workers) || form.workers.length < 1) return '至少需要一个 Worker';
     if (form.workers.length > 16) return 'Worker 数量不能超过 16';
     const ids = new Set();
@@ -190,7 +211,7 @@
     restartBtn.disabled = busy || !restartSupported;
     restartBtn.innerHTML = state.restarting ? '<span class="busy-spinner"></span> 重启中…' : '重启服务';
     $('banner-restart-btn').disabled = busy || !restartSupported;
-    $('add-worker-btn').disabled = busy || !state.form || state.form.workers.length >= 16;
+    $('add-worker-btn').disabled = busy || !state.form || !!state.form.pools || state.form.workers.length >= 16;
     $('cfg-queue').disabled = busy;
     $('cfg-timeout').disabled = busy;
     Array.from($('worker-rows').querySelectorAll('input,button')).forEach((input) => {
@@ -233,6 +254,24 @@
   function renderForm() {
     const form = state.form;
     if (!form) return;
+    if (form.pools) {
+      $('add-worker-btn').hidden = true;
+      document.querySelector('#pool-card > .section-label').textContent = '配置参数';
+      document.querySelector('.advanced').hidden = true;
+      document.querySelector('.worker-table thead tr').innerHTML =
+        ['池 / 工厂','推理操作','副本数','队列上限','排队超时（秒）'].map(label => '<th scope="col">' + label + '</th>').join('');
+      $('worker-rows').innerHTML = Object.entries(form.pools).map(([name, p]) => {
+        const field = (key, label, min, step) =>
+          '<td><input class="cell-input" type="number" data-field="' + key + '" aria-label="' +
+          esc(name + ' ' + label) + '" min="' + min + '" step="' + step + '" value="' + esc(p[key]) + '"></td>';
+        return '<tr data-pool="' + esc(name) + '"><td><strong>' + esc(name) + '</strong><br>' +
+          (p.model === name ? '' : esc(p.model)) + '</td><td>' + esc(p.operations.join(', ')) + '</td>' +
+          field('workers','副本数',1,1) + field('max_queue','队列上限',0,1) +
+          field('queue_timeout','排队超时',0,'any') + '</tr>';
+      }).join('');
+      afterFormChange(false);
+      return;
+    }
     $('worker-rows').innerHTML = form.workers.map((worker, index) => `
       <tr data-index="${index}">
         <td><input class="cell-input" data-field="id" type="text" value="${esc(worker.id)}"
@@ -300,7 +339,13 @@
     state.saving = true;
     updateControls();
     try {
-      const saved = await api('/admin/api/pool', { method: 'PUT', body: state.form, timeout: 15000 });
+      let body = state.form;
+      if (body.pools) {
+        const pools = Object.fromEntries(Object.entries(body.pools).map(([name, p]) =>
+          [name, {workers:p.workers, max_queue:p.max_queue, queue_timeout:p.queue_timeout}]));
+        body = {revision:body.revision, pools};
+      }
+      const saved = await api('/admin/api/pool', { method: 'PUT', body, timeout: 15000 });
       state.saving = false;
       state.saved = clonePool(saved.saved);
       state.form = clonePool(saved.saved);
@@ -437,7 +482,7 @@
     $('fact-p95').textContent = latency.p95 == null ? '–' : latency.p95 + ' ms';
     const stats = (status.pool || {}).stats || {};
     $('fact-inflight').textContent = (metrics.in_flight || 0) + ' / ' + (stats.queued || 0);
-    const enabledWorkers = (status.pool_config.running.workers || []).filter((worker) => worker.enabled).length;
+    const enabledWorkers = workerCount(status.pool_config.running);
     $('fact-workers').textContent = ((status.pool || {}).ready_count || 0) + ' / ' + enabledWorkers;
     $('fact-total').textContent = (metrics.total || 0) + ' / ' + (metrics.errors || 0);
     $('fact-uptime').textContent = fmtUptime(status.service.uptime_s);
@@ -476,6 +521,24 @@
     const pool = status.pool || {};
     const poolConfig = status.pool_config || {};
     $('config-path').textContent = poolConfig.config_path || 'data/worker_pool.json';
+    if (pool.pools) {
+      const pending = poolConfig.restart_required;
+      $('pool-state').innerHTML = pending ? '<span class="pill pill-warn">配置待重启生效</span>' : '<span class="pill pill-ok">配置已生效</span>';
+      $('worker-status-list').classList.add('model-pools');
+      $('worker-status-list').innerHTML = Object.entries(pool.pools).map(([name, p]) => {
+        const live = poolConfig.running.pools[name];
+        return '<div class="pool-summary"><strong>' + esc(name) + '</strong> 就绪 ' +
+          p.ready + '/' + p.workers + ' · 忙碌 ' + p.busy + ' · 排队 ' + p.waiting + '/' +
+          live.max_queue + ' · 超时 ' + live.queue_timeout + ' 秒</div>';
+      }).join('');
+      const mem = status.cgroup_memory || {};
+      $('label-dependency').textContent = '服务内存 / 上限';
+      const cell = $('fact-prior');
+      cell.textContent = mem.available ? mem.usage_mb + ' / ' + (mem.unlimited ? '无限制' : mem.limit_mb + ' MiB') : '不可用';
+      cell.title = '峰值 ' + (mem.peak_mb ?? '–') + ' MiB · OOM ' + (mem.oom_kills ?? '–') + ' · 触限 ' + (mem.max_events ?? '–');
+      cell.className = mem.usage_percent >= 90 || mem.oom_kills ? 'critical' : mem.usage_percent >= 75 || mem.max_events ? 'warn' : '';
+      return;
+    }
     const savedWorkers = (poolConfig.saved && poolConfig.saved.workers) || [];
     const runningConfig = poolConfig.running || { workers: [] };
     const savedEnabled = savedWorkers.filter((worker) => worker.enabled).length;
@@ -589,8 +652,8 @@
       banner.hidden = true;
       return;
     }
-    const running = (status.pool_config.running.workers || []).filter((worker) => worker.enabled).length;
-    const saved = (status.pool_config.saved.workers || []).filter((worker) => worker.enabled).length;
+    const running = workerCount(status.pool_config.running);
+    const saved = workerCount(status.pool_config.saved);
     banner.hidden = false;
     banner.className = 'banner banner-warn';
     $('banner-title').textContent = '配置待生效';
@@ -663,7 +726,16 @@
 
   // ------------------------------------------------------------------ 刷新 / 重启
   async function refreshAll(resetForm) {
-    if (resetForm && state.dirty && !window.confirm('刷新会丢弃未保存的更改，继续？')) return;
+    if (resetForm && state.dirty) {
+      const dialog = $('confirm-dialog');
+      dialog.dataset.action = 'refresh';
+      dialog.returnValue = '';
+      $('confirm-title').textContent = '放弃未保存的修改？';
+      $('confirm-message').textContent = '刷新后将显示最新保存的配置。';
+      $('confirm-ok').textContent = '放弃并刷新';
+      dialog.showModal();
+      return;
+    }
     try {
       const status = await api('/admin/api/status', { timeout: 12000 });
       if (resetForm) {
@@ -716,16 +788,15 @@
     } else {
       lines.push('当前运行配置与已保存配置一致，重启会重新加载全部 Worker。');
     }
-    lines.push('正在处理的请求会被中断，服务将在几秒内重新可用。');
+    lines.push('服务会短暂中断，恢复时间取决于模型加载速度。');
     const message = lines.join('\n');
     const dialog = $('confirm-dialog');
     $('confirm-message').textContent = message;
-    if (typeof dialog.showModal === 'function') {
-      dialog.returnValue = '';
-      dialog.showModal();
-    } else if (window.confirm('重启服务？\n' + message)) {
-      doRestart();
-    }
+    dialog.dataset.action = 'restart';
+    $('confirm-title').textContent = '重启服务？';
+    $('confirm-ok').textContent = '确认重启';
+    dialog.returnValue = '';
+    dialog.showModal();
   }
 
   async function doRestart() {
@@ -760,6 +831,7 @@
     }
 
     const deadline = Date.now() + 300000;
+    await sleep(1800);
     let bootChanged = false;
     while (Date.now() < deadline) {
       await sleep(700);
@@ -783,10 +855,10 @@
         const workers = poolData.workers || [];
         const runningWorkers = (status.pool_config && status.pool_config.running && status.pool_config.running.workers) || [];
         const enabledWorkers = workers.filter((worker) => worker.enabled);
-        readyCount = enabledWorkers.filter((worker) => worker.ready).length;
+        readyCount = poolData.pools ? poolData.ready_count : enabledWorkers.filter((worker) => worker.ready).length;
         const starting = enabledWorkers.some((worker) => worker.status === 'starting');
         const failedCount = enabledWorkers.filter((worker) => worker.status === 'failed').length;
-        enabledCount = runningWorkers.filter((worker) => worker.enabled).length || enabledWorkers.length;
+        enabledCount = poolData.pools ? workerCount(status.pool_config.running) : runningWorkers.filter((worker) => worker.enabled).length || enabledWorkers.length;
         allReady = service.status === 'ok' && enabledCount > 0 && readyCount >= enabledCount;
         partialReady = service.status === 'ok' && readyCount > 0 && !starting && failedCount > 0;
         noneReady = !starting && readyCount === 0 && failedCount >= enabledCount && enabledCount > 0;
@@ -870,7 +942,12 @@
     });
 
     $('confirm-dialog').addEventListener('close', () => {
-      if ($('confirm-dialog').returnValue === 'confirm') doRestart();
+      const dialog = $('confirm-dialog');
+      if (dialog.returnValue !== 'confirm') return;
+      if (dialog.dataset.action === 'refresh') {
+        state.dirty = false;
+        refreshAll(true);
+      } else doRestart();
     });
 
     document.addEventListener('visibilitychange', () => {

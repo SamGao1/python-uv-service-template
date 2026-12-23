@@ -42,12 +42,15 @@ def run_service(create_app, *, module: str, host: str = "0.0.0.0", port: int = 8
     logger.info("starting service on %s:%s", host, port)
     server.run()
 
+    if not server.started:
+        raise RuntimeError("Service startup failed")
+
     if state["requested"]:
         logger.info("restarting service in place (re-exec)")
         for handler in logging.getLogger().handlers:
             try:
                 handler.flush()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception:
+                logger.warning("Could not flush log handler", exc_info=True)
         os.execv(sys.executable, [sys.executable, "-m", module, *forwarded])
     return 0

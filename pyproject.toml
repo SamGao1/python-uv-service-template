@@ -38,3 +38,6 @@ name = "pytorch-cu126"
 url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu126"
 #url = "https://download.pytorch.org/whl/cu126"
 explicit = true
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "httpx>=0.28,<1"]
