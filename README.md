@@ -11,7 +11,7 @@ uv run -m src.some_proj.api.server
 
 已有已安装 Web 依赖的项目环境时，可用 `uv run --no-sync -m src.some_proj.api.server` 跳过依赖同步。
 
-打开 [管理台](http://127.0.0.1:8080/admin/)、[API 文档](http://127.0.0.1:8080/docs) 或 [健康检查](http://127.0.0.1:8080/health)。在 API 文档中调用 `POST /some_call`，提交 `{"something":"hello"}`。管理台的请求统计忽略管理请求及健康探针。
+打开 [管理台](http://127.0.0.1:8080/scheduler)、[API 文档](http://127.0.0.1:8080/docs) 或 [健康检查](http://127.0.0.1:8080/health)。在 API 文档中调用 `POST /some_call`，提交 `{"something":"hello"}`。管理台的请求统计忽略管理请求及健康探针。
 
 默认绑定回环地址。用 `SERVICE_HOST` 和 `SERVICE_PORT` 修改监听地址和端口。对外开放前设置独立的 ASCII 随机令牌 `SERVICE_ADMIN_TOKEN`，在网关限制整个 `/admin` 路径并启用 TLS。管理令牌只保护写入与重启，状态和页面可读。未设令牌时主入口只接受回环客户端的管理写请求，反向代理转发也可能来自回环地址。无需管理台时设 `admin.enabled: false`。
 
@@ -21,10 +21,10 @@ uv run -m src.some_proj.api.server
 
 ### 调整副本并验证
 
-1. 默认使用项目根目录的 `config.yaml`。页面直接修改该文件会使 Git 工作区出现改动。部署时建议先复制到仓库外，将 `SERVICE_CONFIG` 设为副本的绝对路径，并给服务账号文件和所在目录的写权限。
-2. 在管理台将 example 副本数改为 2，保存。页面重新读取磁盘值，运行状态仍显示 1。每个池仅允许修改 `workers`、`max_queue`、`queue_timeout`。保存时检查文件版本并原子替换 YAML，池段内的注释和排版会重写。遇到 409 请刷新并重新编辑。每份配置仅由一个服务进程管理。
+1. `config.yaml` 定义模型池和默认参数。页面只将与默认值不同的参数写入 Git 忽略的 `data/model_pool.json`。新池和未覆盖的参数沿用 YAML。服务账号需要能写入 data 目录。使用 `SERVICE_CONFIG` 指定其他路径时，data 位于 YAML 旁（configs 目录则取上一级），自定义文件名使用 `data/<文件主名>.model_pool.json`，config 和 lightweight 使用标准文件名。
+2. 在管理台将 example 副本数改为 2，保存。运行状态仍显示 1。只允许修改 `workers`、`max_queue`、`queue_timeout`。保存前校验 YAML 和 JSON 的联合版本，遇到 409 请刷新。JSON 原子替换，每份配置只由一个进程管理。「恢复默认配置」填入 YAML 默认值，核对后保存清除覆盖，再重启。
 3. 点重启并确认。旧进程停止接收请求后重新执行入口，期间会短暂不可用。页面检测启动标识变化和副本就绪情况，确认 `/health` 中 `pools.example.ready` 为 2。直接用 ASGI 启动 `src.some_proj.api.server:app` 时，请由进程管理器重启。
-4. 启动失败会退出，无法自动回滚。恢复之前的 YAML 再启动。Linux 上可查看服务 cgroup 内存占用、上限和 OOM 计数，控制器不可用时显示不可用。
+4. 启动失败会退出，无法自动回滚。备份并移走运行 JSON 可回到默认值。旧版页面修改过受 Git 跟踪的默认配置时，先停止编辑，在项目根目录执行 `uv run --no-sync python -m common_utils.migrate_pools config.yaml`，仅迁移模型池运行参数，备份至 data 后还原工作区 YAML。检查备份和运行参数再启动。Linux 上可查看服务 cgroup 内存占用、上限和 OOM 计数，控制器不可用时显示不可用。
 
 ![浅色主题下的运行配置](docs/images/admin-light.png)
 

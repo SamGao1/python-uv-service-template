@@ -19,7 +19,7 @@ from uuid import uuid4
 
 import yaml
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
@@ -236,6 +236,10 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore | ModelPoolStore, mon
 
     frontend = static_dir or STATIC_DIR
     if frontend.is_dir():
+        @app.get("/scheduler", include_in_schema=False)
+        async def scheduler_page():
+            return FileResponse(frontend / "index.html", headers={"Cache-Control": "no-store"})
+
         @app.get("/admin", include_in_schema=False)
         def admin_root():
             return RedirectResponse("/admin/")

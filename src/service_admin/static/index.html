@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>服务管理台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232f6fed'/%3E%3Cpath d='M18 22h28M32 22v22' stroke='white' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="/admin/app.css">
 </head>
 <body>
 <div class="page">
@@ -145,7 +145,8 @@
       <div class="pool-actions">
         <div class="pool-actions-hint" id="pool-hint"></div>
         <div class="btn-row">
-          <button id="reset-btn" class="btn btn-ghost" type="button">还原</button>
+          <button id="defaults-btn" class="btn btn-ghost" type="button" hidden>恢复默认配置</button>
+          <button id="reset-btn" class="btn btn-ghost" type="button">撤销修改</button>
           <button id="save-btn" class="btn btn-primary" type="button">保存配置</button>
           <button id="restart-btn" class="btn btn-danger" type="button">重启服务</button>
         </div>
@@ -174,6 +175,6 @@
   </form>
 </dialog>
 
-<script src="app.js"></script>
+<script src="/admin/app.js"></script>
 </body>
 </html>

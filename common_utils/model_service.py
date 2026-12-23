@@ -3,11 +3,11 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-import yaml
 from fastapi import FastAPI
 
 from common_utils.conf_loader import ConfigLoader
 from common_utils.logger import Logger
+from common_utils.pool_overrides import read_pools
 from common_utils.model_pool import ModelScheduler
 from common_utils.model_pool_api import install_pool_handlers, route_registry
 from src.service_admin import PerformanceMonitor, RequestMetrics, register_admin
@@ -18,7 +18,7 @@ from src.service_admin.model_config import ModelPoolStore
 def create_model_app(router, factories, *, on_restart=None, config_path=None):
     """Mount a business router on one managed scheduler, with optional admin UI."""
     path = Path(config_path or os.getenv("SERVICE_CONFIG") or ConfigLoader.DEFAULT_PATH)
-    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
+    _, settings, _ = read_pools(path)
     scheduler = ModelScheduler(settings["model_pools"], factories)
     admin = settings.get("admin", {})
     if type(admin.get("enabled", False)) is not bool:

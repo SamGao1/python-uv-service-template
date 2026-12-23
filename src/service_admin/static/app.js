@@ -69,7 +69,7 @@
   }
 
   function poolKey(pool) {
-    return JSON.stringify(clonePool(pool));
+    return JSON.stringify(pool?.pools || clonePool(pool));
   }
 
   function formatError(data, status) {
@@ -222,6 +222,8 @@
     const saveBtn = $('save-btn');
     saveBtn.disabled = busy || !state.dirty || !!state.invalid;
     saveBtn.innerHTML = state.saving ? '<span class="busy-spinner"></span> 保存中…' : '保存配置';
+    $('defaults-btn').hidden = !state.defaults?.pools;
+    $('defaults-btn').disabled = busy || !state.form?.pools;
     $('reset-btn').disabled = busy || !state.dirty;
     const restartBtn = $('restart-btn');
     restartBtn.disabled = busy || !restartSupported;
@@ -751,7 +753,7 @@
         renderDevices(state.devices);
         renderForm();
         toast('服务已重启，新配置已生效', 'ok');
-      } else if (!state.dirty && state.form && poolKey(state.form) !== poolKey(newSaved)) {
+      } else if (!state.dirty && state.form && (poolKey(state.form) !== poolKey(newSaved) || state.form.revision !== newSaved.revision)) {
         state.form = clone(newSaved);
         renderDevices(state.devices);
         renderForm();
@@ -955,6 +957,15 @@
   function bindEvents() {
     $('refresh-btn').addEventListener('click', () => refreshAll(true));
     $('add-worker-btn').addEventListener('click', addWorker);
+    $('defaults-btn').addEventListener('click', () => {
+      const dialog = $('confirm-dialog');
+      dialog.dataset.action = 'defaults';
+      dialog.returnValue = '';
+      $('confirm-title').textContent = '恢复全部模型池的默认配置？';
+      $('confirm-message').textContent = '将丢弃未保存的修改，并用 YAML 默认值填入表单。请核对后保存，重启服务后生效。';
+      $('confirm-ok').textContent = '填入默认值';
+      dialog.showModal();
+    });
     $('reset-btn').addEventListener('click', resetForm);
     $('save-btn').addEventListener('click', saveConfig);
     $('restart-btn').addEventListener('click', askRestart);
@@ -1002,6 +1013,10 @@
       if (dialog.dataset.action === 'refresh') {
         state.dirty = false;
         refreshAll(true);
+      } else if (dialog.dataset.action === 'defaults') {
+        state.form = {pools: clone(state.defaults.pools), revision: state.saved.revision};
+        renderForm();
+        toast(state.dirty ? '已填入默认值，请核对后保存' : '当前已是默认配置', 'info');
       } else doRestart();
     });
 
