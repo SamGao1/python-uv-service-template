@@ -34,8 +34,7 @@
   --ease: cubic-bezier(.2, .7, .3, 1);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-theme="dark"] {
     color-scheme: dark;
     --bg: #111418;
     --bg2: #191d23;
@@ -59,7 +58,6 @@
     --info-text: #7fb0ff;
     --info-tint: rgba(127, 176, 255, .13);
     --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .18);
-  }
 }
 
 * { box-sizing: border-box; }
@@ -410,6 +408,6 @@ h2 { font-size: 16px; line-height: 1.35; margin: 2px 0 0; }
 
 .pool-summary { background: var(--bg3); border-radius: var(--r-sm); padding: 12px 16px; font-variant-numeric: tabular-nums; }
 .pool-summary strong { margin-right: 12px; }
-.facts-grid .critical { color: var(--danger-text); }
+.facts-grid .danger { color: var(--danger-text); }
 #add-worker-btn[hidden] { display: none; }
 .worker-status-list.model-pools { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }

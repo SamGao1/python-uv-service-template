@@ -24,6 +24,7 @@
         <label for="admin-token">管理员令牌</label>
         <input id="admin-token" type="password" autocomplete="off" placeholder="SERVICE_ADMIN_TOKEN">
       </div>
+      <button id="theme-btn" class="btn btn-ghost" type="button" aria-label="切换明暗主题">切换主题</button>
       <button id="refresh-btn" class="btn btn-ghost" type="button">刷新</button>
     </div>
   </header>
@@ -41,7 +42,7 @@
       <div class="card-head">
         <div>
           <div class="eyebrow">SERVER</div>
-          <h2 id="perf-title">服务器性能</h2>
+          <h2 id="perf-title">服务器性能看板</h2>
         </div>
         <div class="head-note" id="host-meta">–</div>
       </div>
@@ -83,6 +84,8 @@
         <div><dt>就绪 Worker</dt><dd id="fact-workers">–</dd></div>
         <div><dt>累计请求 / 错误</dt><dd id="fact-total">–</dd></div>
         <div><dt>服务运行时长</dt><dd id="fact-uptime">–</dd></div>
+        <div><dt>服务内存上限</dt><dd id="fact-memlimit">–</dd></div>
+        <div><dt>服务内存占用</dt><dd id="fact-memusage">–</dd></div>
         <div><dt id="label-dependency">外部依赖</dt><dd id="fact-prior">–</dd></div>
         <div><dt id="label-model">运行实例</dt><dd id="fact-model">–</dd></div>
       </dl>
@@ -92,7 +95,7 @@
       <div class="card-head">
         <div>
           <div class="eyebrow">WORKER POOL</div>
-          <h2 id="pool-title">Worker 池配置</h2>
+          <h2 id="pool-title">模型池配置</h2>
           <p class="hint" id="pool-description">每个 Worker 是可独立配置的处理单元；保存配置后需重启服务生效。</p>
         </div>
         <div class="pool-state" id="pool-state"></div>

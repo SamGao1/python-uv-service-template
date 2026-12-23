@@ -5,6 +5,22 @@
   const $ = (id) => document.getElementById(id);
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  const preference = window.matchMedia('(prefers-color-scheme: dark)');
+  const themeKey = 'service-admin-theme';
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    $('theme-btn').textContent = theme === 'dark' ? '浅色模式' : '深色模式';
+  }
+  setTheme(localStorage.getItem(themeKey) || (preference.matches ? 'dark' : 'light'));
+  preference.addEventListener('change', event => {
+    if (!localStorage.getItem(themeKey)) setTheme(event.matches ? 'dark' : 'light');
+  });
+  $('theme-btn').addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem(themeKey, next);
+    setTheme(next);
+  });
+
   const state = {
     status: null,
     form: null,
@@ -222,13 +238,12 @@
       }
     });
 
+    restartBtn.hidden = !restartSupported;
     const hint = $('pool-hint');
     hint.className = 'pool-actions-hint';
     if (state.saving) {
       hint.textContent = '正在保存配置…';
-    } else if (!restartSupported) {
-      hint.textContent = '当前启动方式不支持服务内重启，请手动重启服务使配置生效';
-      hint.classList.add('warn');
+
     } else if (state.invalid) {
       hint.textContent = '请先修正上方配置错误';
       hint.classList.add('warn');
@@ -236,7 +251,7 @@
       hint.textContent = '有未保存的更改';
       hint.classList.add('warn');
     } else if (status && status.pool_config && status.pool_config.restart_required) {
-      hint.textContent = '配置已保存，重启服务后生效';
+      hint.textContent = restartSupported ? '配置已保存，重启服务后生效' : '配置已保存，请手动重启服务生效';
       hint.classList.add('warn');
     } else if (state.form) {
       hint.textContent = '当前配置已生效';
@@ -487,18 +502,52 @@
     $('fact-total').textContent = (metrics.total || 0) + ' / ' + (metrics.errors || 0);
     $('fact-uptime').textContent = fmtUptime(status.service.uptime_s);
 
+    const cgroup = status.cgroup_memory || system.cgroup_memory || {};
+    const memLimitCell = $('fact-memlimit');
+    const memUsageCell = $('fact-memusage');
+    memLimitCell.className = 'mono';
+    memLimitCell.title = '';
+    memUsageCell.className = '';
+    memUsageCell.title = '';
+    if (cgroup.available) {
+      const unlimited = cgroup.unlimited || cgroup.limit_bytes == null;
+      memLimitCell.textContent = unlimited ? '不限' : fmtGb(cgroup.limit_mb) + ' GiB';
+      memLimitCell.title = 'systemd MemoryMax / cgroup 内存上限' +
+        (cgroup.path ? ' · ' + cgroup.path : '') + (cgroup.version ? ' · cgroup ' + cgroup.version : '');
+      let usageText = cgroup.usage_mb == null ? '–' : fmtGb(cgroup.usage_mb) + ' GiB';
+      if (cgroup.usage_percent != null) usageText += ' (' + fmt(cgroup.usage_percent, 1) + '%)';
+      memUsageCell.textContent = usageText;
+      const details = ['当前 cgroup 内存占用'];
+      if (cgroup.peak_mb != null) details.push('峰值 ' + fmtGb(cgroup.peak_mb) + ' GiB');
+      if (cgroup.oom_kills != null) details.push('OOM kill ' + cgroup.oom_kills + ' 次');
+      if (cgroup.max_events != null) details.push('触及上限 ' + cgroup.max_events + ' 次');
+      memUsageCell.title = details.join(' · ');
+      if ((cgroup.oom_kills || 0) > 0 || (cgroup.max_events || 0) > 0) {
+        memUsageCell.classList.add('danger');
+      } else if (cgroup.usage_percent != null && cgroup.usage_percent >= 90) {
+        memUsageCell.classList.add('danger');
+      } else if (cgroup.usage_percent != null && cgroup.usage_percent >= 75) {
+        memUsageCell.classList.add('warn');
+      }
+    } else {
+      memLimitCell.textContent = '–';
+      memUsageCell.textContent = '不可用';
+      memLimitCell.title = cgroup.reason || '未检测到 cgroup 内存信息';
+      memUsageCell.title = cgroup.reason || '未检测到 cgroup 内存信息';
+    }
+
     const dependency = status.dependency || {};
     const dependencyCell = $('fact-prior');
     dependencyCell.className = '';
     dependencyCell.title = '';
     if (!dependency.enabled) {
-      dependencyCell.textContent = '未接入';
+      dependencyCell.textContent = dependency.detail || '未接入';
     } else if (dependency.ok === true) {
       dependencyCell.textContent = dependency.detail || '正常';
       dependencyCell.classList.add('ok');
     } else {
       dependencyCell.textContent = dependency.detail || '异常';
-      dependencyCell.classList.add('warn');
+      dependencyCell.classList.add(dependency.critical ? 'danger' : 'warn');
     }
     if (dependency.url || dependency.error) {
       dependencyCell.title = [dependency.url, dependency.error].filter(Boolean).join('\n');
@@ -531,12 +580,6 @@
           p.ready + '/' + p.workers + ' · 忙碌 ' + p.busy + ' · 排队 ' + p.waiting + '/' +
           live.max_queue + ' · 超时 ' + live.queue_timeout + ' 秒</div>';
       }).join('');
-      const mem = status.cgroup_memory || {};
-      $('label-dependency').textContent = '服务内存 / 上限';
-      const cell = $('fact-prior');
-      cell.textContent = mem.available ? mem.usage_mb + ' / ' + (mem.unlimited ? '无限制' : mem.limit_mb + ' MiB') : '不可用';
-      cell.title = '峰值 ' + (mem.peak_mb ?? '–') + ' MiB · OOM ' + (mem.oom_kills ?? '–') + ' · 触限 ' + (mem.max_events ?? '–');
-      cell.className = mem.usage_percent >= 90 || mem.oom_kills ? 'critical' : mem.usage_percent >= 75 || mem.max_events ? 'warn' : '';
       return;
     }
     const savedWorkers = (poolConfig.saved && poolConfig.saved.workers) || [];
@@ -646,8 +689,8 @@
       button.hidden = true;
       return;
     }
-    button.hidden = false;
     const status = state.status;
+    button.hidden = status?.service?.restart_supported === false;
     if (!status || !status.pool_config || !status.pool_config.restart_required) {
       banner.hidden = true;
       return;
@@ -657,7 +700,17 @@
     banner.hidden = false;
     banner.className = 'banner banner-warn';
     $('banner-title').textContent = '配置待生效';
-    $('restart-banner-text').textContent = '已保存 ' + saved + ' 个 Worker（运行中 ' + running + ' 个），重启服务后生效。';
+    const changes = [];
+    const fields = {workers:'副本数', max_queue:'队列上限', queue_timeout:'排队超时（秒）'};
+    for (const [name, target] of Object.entries(status.pool_config.saved.pools || {})) {
+      const current = status.pool_config.running.pools[name];
+      if (!current) continue;
+      for (const [key, label] of Object.entries(fields)) {
+        if (target[key] !== current[key]) changes.push(name + ' ' + label + ' ' + current[key] + ' → ' + target[key]);
+      }
+    }
+    const summary = changes.join('；') || (running === saved ? '调度配置已更新' : 'Worker 数量 ' + running + ' → ' + saved);
+    $('restart-banner-text').textContent = summary + '，重启服务后生效。';
   }
 
   function applyStatus(status) {
@@ -674,6 +727,8 @@
     if (labels.pool_description) $('pool-description').textContent = labels.pool_description;
     if (labels.dependency) $('label-dependency').textContent = labels.dependency;
     if (labels.model) $('label-model').textContent = labels.model;
+    if (labels.brand) document.querySelector('.brand-mark').textContent = labels.brand;
+    if (labels.eyebrow) document.querySelector('.brand .eyebrow').textContent = labels.eyebrow;
     const poolConfig = status.pool_config || {};
     const newSaved = clonePool(poolConfig.saved);
     const bootChanged = !!(state.lastBootId && state.lastBootId !== serviceInfo.boot_id);
