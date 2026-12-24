@@ -13,7 +13,7 @@ uv run -m src.some_proj.api.server
 
 打开 [管理台](http://127.0.0.1:8080/scheduler)、[API 文档](http://127.0.0.1:8080/docs) 或 [健康检查](http://127.0.0.1:8080/health)。在 API 文档中调用 `POST /some_call`，提交 `{"something":"hello"}`。管理台的请求统计忽略管理请求及健康探针。
 
-默认绑定回环地址。用 `SERVICE_HOST` 和 `SERVICE_PORT` 修改监听地址和端口。对外开放前设置独立的 ASCII 随机令牌 `SERVICE_ADMIN_TOKEN`，在网关限制整个 `/admin` 路径并启用 TLS。管理令牌只保护写入与重启，状态和页面可读。未设令牌时主入口只接受回环客户端的管理写请求，反向代理转发也可能来自回环地址。无需管理台时设 `admin.enabled: false`。
+默认绑定回环地址。用 `SERVICE_HOST` 和 `SERVICE_PORT` 修改监听地址和端口。对外开放前设置独立的 ASCII 随机令牌 `SERVICE_ADMIN_TOKEN`，在网关限制整个 `/admin` 路径并启用 TLS。管理令牌只保护写入与重启，状态和页面可读。未设令牌时，能访问服务的客户端可以直接保存配置和重启。绑定 0.0.0.0 会监听所有 IPv4 接口，请用防火墙或网关限制来源。无需管理台时设 `admin.enabled: false`。
 
 ### 服务器性能看板
 

@@ -125,6 +125,8 @@ def test_optional_admin_and_missing_operation(tmp_path, monkeypatch):
     async def convert(request: Request):
         return await request.app.state.scheduler.run("convert", "a")
 
+    calls = []
+
     def make(enabled, operation="convert"):
         path.write_text(
             yaml.safe_dump(
@@ -137,14 +139,19 @@ def test_optional_admin_and_missing_operation(tmp_path, monkeypatch):
             ),
             encoding="utf-8",
         )
-        return create_model_app(router, factories, config_path=path)
+        return create_model_app(router, factories, config_path=path, on_restart=lambda: calls.append(True))
 
     with TestClient(make(False)) as client:
         assert client.get("/admin/").status_code == 404
         assert client.get("/admin/api/status").status_code == 404
         assert client.get("/convert").json() == "A"
-    with TestClient(make(True)) as client:
-        assert client.post("/admin/api/restart").status_code == 403
+    with TestClient(make(True), base_url="http://10.0.0.1:8080") as client:
+        url = "/admin/api/pool"
+        revision = client.get(url).json()["saved"]["revision"]
+        body = {"revision": revision, "pools": {"pool": {"workers": 2, "max_queue": 1, "queue_timeout": 5}}}
+        assert client.put(url, json=body).status_code == 200
+        assert client.post("/admin/api/restart", headers={"Origin": str(client.base_url).rstrip("/")}).status_code == 202
+        assert calls == [True]
     with (
         pytest.raises(ValueError, match="missing pool for convert"),
         TestClient(make(False, "wrong")),

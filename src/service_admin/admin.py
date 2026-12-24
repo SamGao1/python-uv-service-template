@@ -78,12 +78,6 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore | ModelPoolStore, mon
     started_at = started_at or time.time()
     labels = dict(labels or {})
 
-    def authorize_write(request):
-        _require_admin(request, token)
-        local = request.client and request.client.host in ("127.0.0.1", "::1")
-        if isinstance(store, ModelPoolStore) and not token and not local:
-            raise HTTPException(403, "远程修改模型池或重启前请设置 SERVICE_ADMIN_TOKEN")
-
     def _saved_and_running():
         saved_error = None
         try:
@@ -201,7 +195,7 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore | ModelPoolStore, mon
     if isinstance(store, ModelPoolStore):
         @app.put("/admin/api/pool")
         def update_pools(body: PoolUpdate, request: Request):
-            authorize_write(request)
+            _require_admin(request, token)
             try:
                 return store.save(body.revision, body.pools)
             except RevisionConflict as exc:
@@ -213,7 +207,7 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore | ModelPoolStore, mon
     else:
         @app.put("/admin/api/pool")
         def admin_pool_put(body: PoolConfig, request: Request):
-            authorize_write(request)
+            _require_admin(request, token)
             try:
                 store.save(body)
             except OSError as exc:
@@ -225,7 +219,7 @@ def register_admin(app: FastAPI, *, store: PoolConfigStore | ModelPoolStore, mon
 
     @app.post("/admin/api/restart")
     async def admin_restart(request: Request):
-        authorize_write(request)
+        _require_admin(request, token)
         if on_restart is None:
             raise HTTPException(status_code=503, detail="当前启动方式不支持服务内重启，请手动重启服务")
         on_restart()
